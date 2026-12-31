@@ -2,6 +2,7 @@ from base64 import b64encode
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from django.core.signals import request_finished
 from django.db import close_old_connections
@@ -11,6 +12,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from gogo.tests import upload
+from leads.models import Lead
 
 from .models import Booking, CalendarDay, Child, Customer, Guest, KidsMenuItem, PriceTier, RentalPhoto, RentalSettings
 
@@ -187,6 +189,34 @@ class RentalTests(TestCase):
         self.post("rental-customers", {"name": "Priya S", "phone": "9876543210", "email": "p@example.com"})
         customer = Customer.objects.get()
         self.assertEqual((customer.name, customer.email, customer.login_count), ("Priya S", "p@example.com", 2))
+
+    @override_settings(GOOGLE_CLIENT_ID="ours")
+    def test_google_login(self):
+        person = {"sub": "77", "name": "Priya S", "email": "priya@example.com", "email_verified": True}
+        with patch("rental.google.ask_google", side_effect=lambda request: person if "userinfo" in request.full_url else {"aud": "ours"}):
+            first = self.post("rental-customers", {"google": "token", "login": True}).json()
+            self.assertEqual(first, {"name": "Priya S", "phone": "", "email": "priya@example.com"})
+            self.assertEqual(Lead.objects.get().email, "priya@example.com")
+            self.assertEqual(self.post("rental-customers", {"google": "token", "phone": "123"}).status_code, 400)
+            self.post("rental-customers", {"google": "token", "phone": "9876543210"})  # with the first booking
+            again = self.post("rental-customers", {"google": "token", "login": True}).json()
+            self.assertEqual(again["phone"], "9876543210")
+            self.assertEqual(Customer.objects.get().login_count, 2)
+            self.post("rental-customers", {"name": "Priya", "phone": "9000000001", "login": True})
+            self.post("rental-customers", {"google": "token", "phone": "9000000001"})  # both are the same person
+            customer = Customer.objects.get()
+            self.assertEqual((customer.phone, customer.google_id, customer.login_count), ("9000000001", "77", 3))
+            person.update(sub="88", email="second@example.com")  # two customers without a number
+            self.post("rental-customers", {"google": "token", "login": True})
+            person.update(sub="99", email="third@example.com")
+            self.post("rental-customers", {"google": "token", "login": True})
+            self.assertEqual(Customer.objects.filter(phone=None).count(), 2)
+            person["email_verified"] = False
+            self.assertEqual(self.post("rental-customers", {"google": "token"}).status_code, 400)
+        with patch("rental.google.ask_google", return_value={"aud": "another website", **person, "email_verified": True}):
+            self.assertEqual(self.post("rental-customers", {"google": "token"}).status_code, 400)
+        with override_settings(GOOGLE_CLIENT_ID=""):
+            self.assertEqual(self.post("rental-customers", {"google": "token"}).status_code, 400)
 
     def test_admin_pages_and_photo(self):
         self.client.force_login(User.objects.create_superuser("boss"))

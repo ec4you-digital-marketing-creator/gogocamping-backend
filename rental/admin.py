@@ -193,16 +193,21 @@ class BookingAdmin(AssignedAdmin):
 
 @admin.register(Customer)
 class CustomerAdmin(admin.ModelAdmin):
-    list_display = ["name", "phone", "email", "login_count", "last_login", "bookings"]
+    list_display = ["name", "phone", "email", "google", "login_count", "last_login", "bookings"]
     search_fields = ["name", "phone", "email"]
     readonly_fields = ["phone", "first_login", "last_login", "login_count"]
 
     def has_add_permission(self, request):
         return False
 
+    @admin.display(description="Google login", boolean=True)
+    def google(self, obj):
+        return bool(obj.google_id)
+
     @admin.display(description="bookings")
     def bookings(self, obj):
-        return Booking.objects.filter(phone=obj.phone).count()
+        mine = {"phone": obj.phone} if obj.phone else {"email__iexact": obj.email}
+        return Booking.objects.filter(**mine).count()
 
 
 @admin.register(PriceTier)

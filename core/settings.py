@@ -190,4 +190,7 @@ PRIVATE_ROOT = DATA_DIR / 'private'
 DATA_UPLOAD_MAX_MEMORY_SIZE = 15 * 1024 * 1024
 
 # The website, for links to it from the admin
+# Client ID for "Continue with Google" on the rental page (not a secret); empty: the button is not shown
+GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '1001725549511-vbkp92q46urod5s73nvavc2ktb39sfag.apps.googleusercontent.com').strip()
+
 WEBSITE_URL = os.environ.get('WEBSITE_URL', 'http://localhost:3000').rstrip('/')

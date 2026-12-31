@@ -146,11 +146,12 @@ class KidsMenuItem(models.Model):
 
 
 class Customer(models.Model):
-    """Someone who logged in on the rental page. There is no OTP yet, so the details are not verified."""
+    """Someone who logged in on the rental page. There is no OTP yet, so the details are not verified; google_id is."""
 
-    phone = models.CharField(max_length=10, unique=True)
+    phone = models.CharField(max_length=10, unique=True, null=True, blank=True)  # empty: Google login, until the first booking
     name = models.CharField(max_length=80)
     email = models.CharField(max_length=120, blank=True)
+    google_id = models.CharField(max_length=64, blank=True, db_index=True, editable=False)
     first_login = models.DateTimeField(auto_now_add=True)
     last_login = models.DateTimeField(default=timezone.now)
     login_count = models.PositiveIntegerField("logins", default=1)

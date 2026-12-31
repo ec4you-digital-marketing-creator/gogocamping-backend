@@ -2,6 +2,7 @@ import json
 from base64 import b64decode
 from datetime import timedelta
 
+from django.conf import settings
 from django.core.files.base import ContentFile
 from django.http import JsonResponse
 from django.utils import timezone
@@ -14,6 +15,7 @@ from leads.models import Lead
 from leads.service import came_in
 
 from .booking import BookingError, booked_per_day, create_booking, get_settings, phone, price_tiers, text
+from .google import GoogleError, google_person
 from .models import Booking, CalendarDay, Customer, Guest, KidsMenuItem, RentalPhoto, TentPackage
 
 BOOKINGS_PER_HOUR = 100  # for all visitors together: a stop for junk
@@ -62,6 +64,7 @@ def rental(request):
             for p in RentalPhoto.objects.filter(is_active=True)
         ],
         "kidsMenu": menu,
+        "googleClientId": settings.GOOGLE_CLIENT_ID,
         "payment": {"upiId": rules.upi_id, "qr": request.build_absolute_uri(rules.qr_code.url) if rules.qr_code else ""},
     })
 
@@ -94,25 +97,42 @@ def booking(request, key):
 @csrf_exempt
 @require_POST
 def customers(request):
-    """A login (login: true) or a changed profile on the rental page."""
+    """A login (login: true; google: access token for a login with Google) or a changed profile on the rental page."""
     data = read_json(request) or {}
-    number, name = phone(data, "phone"), text(data, "name", 80)
-    if len(number) != 10 or not name:
-        return problem("Please enter your name and 10-digit mobile number.")
+    number, name, email = phone(data, "phone"), text(data, "name", 80), text(data, "email", 120)
     login = data.get("login") is True
-    customer = Customer.objects.filter(phone=number).first()
+    customer = google_id = None
+    if data.get("google"):
+        try:
+            google = google_person(text(data, "google", 4000))
+        except GoogleError as error:
+            return problem(str(error))
+        google_id = google["id"]
+        customer = Customer.objects.filter(google_id=google_id).first()
+        name = name or (customer.name if customer else google["name"][:80])
+        email = email or (customer and customer.email) or google["email"][:120]
+    # Google does not tell the mobile number: it comes with the first booking or a changed profile
+    if not name or (number or not google_id) and len(number) != 10:
+        return problem("Please enter your name and 10-digit mobile number.")
+    same_number = Customer.objects.filter(phone=number).first() if number else None
+    if same_number and same_number != customer:
+        if customer:  # this Google account now belongs to the customer with that number
+            same_number.login_count += customer.login_count
+            customer.delete()
+        customer = same_number
     if not customer:
         if Customer.objects.filter(first_login__gte=timezone.now() - timedelta(hours=1)).count() >= LOGINS_PER_HOUR:
             return problem(BUSY, 429)
-        customer = Customer(phone=number, login_count=0)
-    customer.name = name
-    customer.email = text(data, "email", 120)
+        customer = Customer(login_count=0)
+    customer.name, customer.email = name, email
+    customer.phone = number or customer.phone
+    customer.google_id = google_id or customer.google_id
     if login:
         customer.login_count += 1
         customer.last_login = timezone.now()
     customer.save()
-    came_in(Lead.Source.LOGIN, name=customer.name, phone=customer.phone, email=customer.email)
-    return JsonResponse({"ok": True})
+    came_in(Lead.Source.LOGIN, name=customer.name, phone=customer.phone or "", email=customer.email)
+    return JsonResponse({"name": customer.name, "phone": customer.phone or "", "email": customer.email})
 
 
 def id_file(data_url):
