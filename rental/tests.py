@@ -3,6 +3,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from django.core.signals import request_finished
+from django.db import close_old_connections
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -166,7 +168,9 @@ class RentalTests(TestCase):
         self.client.force_login(User.objects.create_superuser("boss"))
         response = self.client.get(view)
         self.assertEqual((response.status_code, response["Content-Type"]), (200, "image/jpeg"))
+        request_finished.disconnect(close_old_connections)  # closing the file must not end the test's MySQL connection
         response.close()
+        request_finished.connect(close_old_connections)
         self.assertEqual(self.client.get(reverse("admin:rental_guest_id", args=[guest.pk, "back"])).status_code, 404)
 
         self.client.post(reverse("admin:rental_booking_changelist"), {"action": "delete_ids", "_selected_action": [guest.booking_id]})
