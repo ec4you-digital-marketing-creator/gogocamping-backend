@@ -1,6 +1,6 @@
 # Tests the backend and puts it on the VPS after every push to main (or by hand: Actions > Deploy > Run workflow).
 # Secrets:   VPS_HOST, VPS_USERNAME, VPS_PORT, VPS_SSH_KEY, PROJECT_PATH
-# Variables (optional): APP_PORT (8002), APP_HOST (core.gogocamping.in), WEBSITE_URL (https://staging.gogocamping.in)
+# Variables (optional): APP_PORT (8002), APP_HOST (core.gogocamping.in), WEBSITE_URL (http://staging.gogocamping.in)
 name: Deploy
 
 on:
@@ -29,7 +29,7 @@ jobs:
     env:
       APP_PORT: ${{ vars.APP_PORT || '8002' }}
       APP_HOST: ${{ vars.APP_HOST || 'core.gogocamping.in' }}
-      WEBSITE_URL: ${{ vars.WEBSITE_URL || 'https://staging.gogocamping.in' }}
+      WEBSITE_URL: ${{ vars.WEBSITE_URL || 'http://staging.gogocamping.in' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -50,6 +50,21 @@ jobs:
 
       - name: Pack
         run: git archive --format=tar.gz -o site.tgz HEAD
+
+      - name: Try the start, twice, like on the VPS
+        run: |
+          project="$RUNNER_TEMP/core.test"
+          mkdir -p "$project"
+          printf "DEBUG=False\nSECRET_KEY='YOUR_DJANGO_SECRET_KEY'\nALLOWED_HOSTS=$APP_HOST,localhost,127.0.0.1\nDB_NAME=gogo_try\nDB_USER=root\nDB_PASSWORD='only-for-the-tests'\n" > "$project/.env"
+          mysql -h 127.0.0.1 -uroot -ponly-for-the-tests -e "create database gogo_try character set utf8mb4"
+          bash deploy/activate.sh "$project" site.tgz try1 8055 "$APP_HOST" "$WEBSITE_URL"
+          bash deploy/activate.sh "$project" site.tgz try2 8055 "$APP_HOST" "$WEBSITE_URL"
+          ls "$project/shared/backups" | grep try2
+          kill "$(cat "$project/shared/gunicorn.pid")"; sleep 5
+          bash "$project/shared/run.sh"; sleep 5
+          curl -fsS -o /dev/null -w "after a stop, started again: %{http_code}\n" -H "Host: $APP_HOST" http://127.0.0.1:8055/admin/login/
+          (crontab -l | grep -vF "$project" || true) | crontab -
+          kill "$(cat "$project/shared/gunicorn.pid")"
 
       - name: Connect to the VPS
         env:

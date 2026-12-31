@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Runs on the VPS (sent there by .github/workflows/deploy.yml): starts the uploaded version of the backend.
-# <project>/shared/ holds .env (with the MySQL login), the photos and the secret key and is never replaced.
+# <project>/.env holds the MySQL login and other settings; <project>/shared/ the photos, backups and secret key. Both are never replaced.
+# The backend runs with gunicorn; cron starts it again within a minute when it stopped or the VPS was restarted (shared/run.sh).
 # When the new version does not answer, the one before it is started again.
 set -euo pipefail
 
 project=$1 archive=$2 release=$3 port=$4 host=$5 website=$6
-name=gogocamping-backend
 shared="$project/shared"
 keep=3
 
@@ -14,11 +14,6 @@ problem() { echo "PROBLEM: $1"; exit 1; }
 case "$project" in */frontend|*/gogocamping.in) problem "PROJECT_PATH is the folder of the website. Use a folder of its own, for example $HOME/htdocs/core.gogocamping.in";; esac
 mkdir -p "$project" 2>/dev/null || problem "The user $(whoami) cannot write to PROJECT_PATH: $project"
 
-export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
-if [ -s "$NVM_DIR/nvm.sh" ]; then set +eu; . "$NVM_DIR/nvm.sh"; set -eu; fi
-export PATH="$HOME/.local/bin:$PATH"
-command -v pm2 >/dev/null || problem "pm2 is not installed for the user $(whoami) on the VPS: npm install -g pm2"
-
 python=
 for p in python3.14 python3.13 python3.12 python3; do
   if command -v $p >/dev/null && $p -c 'import sys, ensurepip, venv; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then python=$p; break; fi
@@ -26,14 +21,22 @@ done
 [ -n "$python" ] || problem "Python 3.12 or newer with venv is needed. As root on the VPS: apt install python3-venv"
 
 answers() { curl -fsS -o /dev/null --max-time 10 -H "Host: $host" -H "X-Forwarded-Proto: https" "http://127.0.0.1:$port/api/rental/"; }
+running() { local pid; pid=$(cat "$shared/gunicorn.pid" 2>/dev/null) && grep -qa gunicorn "/proc/$pid/cmdline" 2>/dev/null; }
+stop() {
+  running || return 0
+  kill "$(cat "$shared/gunicorn.pid")"
+  for _ in $(seq 1 35); do running || return 0; sleep 1; done
+  kill -9 "$(cat "$shared/gunicorn.pid")" || true
+}
 start() {
-  pm2 delete "$name" >/dev/null 2>&1 || true
-  (cd "$1" && pm2 start venv/bin/python --name "$name" --interpreter none --time -- -m gunicorn core.wsgi --bind "127.0.0.1:$port" --workers 2 --threads 4 --timeout 60) >/dev/null
+  stop
+  ln -sfn "$1" "$project/current"
+  bash "$shared/run.sh" locked
   for _ in $(seq 1 15); do sleep 2; if answers; then return 0; fi; done
   return 1
 }
 
-if ! pm2 describe "$name" >/dev/null 2>&1 && (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+if ! running && (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
   problem "Port $port is already used by another program on the VPS. Set the repository variable APP_PORT to a free port."
 fi
 
@@ -46,18 +49,31 @@ umask 077
 mkdir -p "$shared/media" "$shared/private" "$shared/backups"
 [ -s "$shared/secret_key" ] || "$python" -c 'import secrets; print(secrets.token_urlsafe(60))' > "$shared/secret_key"
 
-own_env="$shared/.env"
-[ -f "$own_env" ] || own_env="$project/.env"
-[ -f "$own_env" ] || problem "The file $shared/.env is missing. It needs DB_NAME, DB_USER and DB_PASSWORD of the MySQL database."
+own_env="$project/.env"
+[ -f "$own_env" ] || own_env="$shared/.env"
+[ -f "$own_env" ] || problem "The file $project/.env is missing. It needs DB_NAME, DB_USER and DB_PASSWORD of the MySQL database."
 for setting in DB_NAME DB_USER DB_PASSWORD; do grep -qE "^$setting=.+" "$own_env" || problem "$setting is missing in $own_env"; done
+if grep -qE '^DB_PASSWORD=.*YOUR_DATABASE_PASSWORD' "$own_env"; then problem "Put the real database password in $own_env"; fi
 if grep -qiE '^DEBUG=["'"'"']?(true|1)' "$own_env"; then problem "DEBUG must be False in $own_env"; fi
+
+# Starts the current version when it is not running
+cat > "$shared/run.sh" <<RUN
+#!/usr/bin/env bash
+if [ "\${1:-}" != locked ]; then exec 9>"$shared/run.lock"; flock -n 9 || exit 0; fi
+pid=\$(cat "$shared/gunicorn.pid" 2>/dev/null) && grep -qa gunicorn "/proc/\$pid/cmdline" 2>/dev/null && exit 0
+cd "$project/current" || exit 1
+exec venv/bin/python -m gunicorn core.wsgi --daemon --pid "$shared/gunicorn.pid" --bind 127.0.0.1:$port --workers 2 --threads 4 --timeout 60 --error-logfile "$shared/gunicorn.log" 9>&-
+RUN
+# While this deploy works, cron starts nothing
+exec 9>"$shared/run.lock"
+flock -w 60 9 || problem "Another deploy is still working."
 
 old=$(readlink "$project/current" 2>/dev/null || true)
 new="$project/releases/$release"
 mkdir -p "$new"
 tar -xzf "$archive" -C "$new"
-# The lines of the own .env come last, so they count more
-{ printf 'SECRET_KEY=%s\nALLOWED_HOSTS=%s\nDATA_DIR=%s\nWEBSITE_URL=%s\nCORS_ALLOWED_ORIGINS=%s\n' "$(cat "$shared/secret_key")" "$host" "$shared" "$website" "$website"; cat "$own_env"; } > "$new/.env"
+# The lines of the own .env come last, so they count more (not the example text for the secret key)
+{ printf 'SECRET_KEY=%s\nALLOWED_HOSTS=%s\nDATA_DIR=%s\nWEBSITE_URL=%s\nCORS_ALLOWED_ORIGINS=%s\n' "$(cat "$shared/secret_key")" "$host" "$shared" "$website" "$website"; tr -d '\r' < "$own_env" | grep -v '^SECRET_KEY=.*YOUR_'; } > "$new/.env"
 
 cd "$new"
 "$python" -m venv venv
@@ -76,18 +92,20 @@ if [ -f "$shared/data.json" ]; then
 fi
 
 if start "$new"; then
-  ln -sfn "$new" "$project/current"
-  pm2 save >/dev/null
+  # Every minute: start it again when it is not running
+  job="* * * * * bash '$shared/run.sh' >/dev/null 2>&1"
+  { crontab -l 2>/dev/null | grep -vF "$shared/run.sh" || true; echo "$job"; } | crontab - || echo "NOTE: cron is not available, so the backend does not start by itself after a restart of the VPS."
   echo "The backend runs on port $port (version $release)."
 else
-  pm2 logs "$name" --lines 40 --nostream || true
+  tail -n 40 "$shared/gunicorn.log" || true
   if [ -n "$old" ] && [ -d "$old" ]; then
     echo "Starting the version before it again."
-    start "$old" && pm2 save >/dev/null
+    start "$old" || true
   else
-    pm2 delete "$name" >/dev/null 2>&1 || true
+    stop
+    rm -f "$project/current"
   fi
-  problem "The new version does not answer."
+  problem "The new version does not answer. Is $host in ALLOWED_HOSTS?"
 fi
 
 ls -1dt "$project"/releases/*/ | tail -n +$((keep + 1)) | xargs -r rm -rf --
