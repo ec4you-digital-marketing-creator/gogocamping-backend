@@ -1,0 +1,73 @@
+# Tests the backend and puts it on the VPS after every push to main (or by hand: Actions > Deploy > Run workflow).
+# Secrets:   VPS_HOST, VPS_USERNAME, VPS_PORT, VPS_SSH_KEY, PROJECT_PATH
+# Variables (optional): APP_PORT (8002), APP_HOST (core.gogocamping.in), WEBSITE_URL (https://staging.gogocamping.in)
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      APP_PORT: ${{ vars.APP_PORT || '8002' }}
+      APP_HOST: ${{ vars.APP_HOST || 'core.gogocamping.in' }}
+      WEBSITE_URL: ${{ vars.WEBSITE_URL || 'https://staging.gogocamping.in' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Test
+        run: python manage.py test
+        env:
+          SECRET_KEY: only-for-the-tests
+          DEBUG: "1"
+
+      - name: Pack
+        run: git archive --format=tar.gz -o site.tgz HEAD
+
+      - name: Connect to the VPS
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          USER_NAME: ${{ secrets.VPS_USERNAME }}
+          PORT: ${{ secrets.VPS_PORT }}
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          stop() { echo "::error::$1"; exit 1; }
+          [ -n "$HOST" ] || stop "The secret VPS_HOST is empty or missing."
+          [ -n "$USER_NAME" ] || stop "The secret VPS_USERNAME is empty or missing."
+          [ -n "$KEY" ] || stop "The secret VPS_SSH_KEY is empty or missing."
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" | tr -d '\r' > ~/.ssh/vps
+          chmod 600 ~/.ssh/vps
+          ssh-keygen -y -P '' -f ~/.ssh/vps > /dev/null 2>&1 || stop "VPS_SSH_KEY is not a usable private key: paste the whole private key file, from the BEGIN line to the END line, of a key without a passphrase."
+          ssh-keyscan -T 15 -p "${PORT:-22}" "$HOST" > ~/.ssh/known_hosts 2> /dev/null || true
+          [ -s ~/.ssh/known_hosts ] || stop "The VPS does not answer: check VPS_HOST and VPS_PORT, and that the VPS firewall allows SSH from GitHub."
+          printf 'Host vps\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile ~/.ssh/vps\n  IdentitiesOnly yes\n  BatchMode yes\n  ConnectTimeout 20\n' "$HOST" "$USER_NAME" "${PORT:-22}" > ~/.ssh/config
+          ssh vps true || stop "The VPS refuses the login: the public key of VPS_SSH_KEY must be in ~/.ssh/authorized_keys of the user VPS_USERNAME."
+
+      - name: Put the new version on the VPS
+        env:
+          PROJECT_PATH: ${{ secrets.PROJECT_PATH }}
+        shell: bash
+        run: |
+          [ -n "$PROJECT_PATH" ] || { echo "::error::The secret PROJECT_PATH is empty or missing."; exit 1; }
+          upload="gogo-backend-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          scp site.tgz "vps:$upload.tgz"
+          scp deploy/activate.sh "vps:$upload.sh"
+          ssh vps "bash $upload.sh $(printf '%q' "$PROJECT_PATH") $upload.tgz $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT $APP_PORT $(printf '%q' "$APP_HOST") $(printf '%q' "$WEBSITE_URL"); code=\$?; rm -f $upload.sh $upload.tgz; exit \$code" | tee out.txt || { echo "::error::$(grep '^PROBLEM' out.txt | tail -1 || true)"; exit 1; }

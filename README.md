@@ -1,0 +1,24 @@
+# gogocamping-backend
+
+The Django backend of the GOGO Camping website: rental and bookings, events, leads, blogs, gallery, testimonials, and the team's admin.
+
+## Run on your computer
+
+```bash
+python -m venv venv
+venv/Scripts/pip install -r requirements.txt
+cp .env.example .env
+venv/Scripts/python manage.py migrate
+venv/Scripts/python manage.py runserver 8000
+```
+
+Admin: http://127.0.0.1:8000/admin/ (first login: `manage.py createsuperuser`). Tests: `manage.py test`.
+
+## Deploy
+
+Every push to `main` runs the tests and starts the new version on the VPS (`.github/workflows/deploy.yml`, `deploy/activate.sh`).
+
+- Repository secrets: `VPS_HOST`, `VPS_USERNAME`, `VPS_PORT`, `VPS_SSH_KEY`, `PROJECT_PATH`
+- Repository variables (optional): `APP_PORT` (8002), `APP_HOST` (core.gogocamping.in), `WEBSITE_URL` (https://staging.gogocamping.in)
+
+The database, photos and secret key are in `PROJECT_PATH/shared/` on the VPS. They are never on GitHub and a deploy never replaces them; the database is copied to `shared/backups/` before each deploy.
