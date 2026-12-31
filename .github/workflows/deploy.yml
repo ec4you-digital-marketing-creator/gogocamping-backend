@@ -19,6 +19,13 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: only-for-the-tests
+        ports: ["3306:3306"]
+        options: --health-cmd="mysqladmin ping -h 127.0.0.1 -ponly-for-the-tests" --health-interval=5s --health-retries=20
     env:
       APP_PORT: ${{ vars.APP_PORT || '8002' }}
       APP_HOST: ${{ vars.APP_HOST || 'core.gogocamping.in' }}
@@ -36,7 +43,10 @@ jobs:
         run: python manage.py test
         env:
           SECRET_KEY: only-for-the-tests
-          DEBUG: "1"
+          DEBUG: "True"
+          DB_NAME: gogo
+          DB_USER: root
+          DB_PASSWORD: only-for-the-tests
 
       - name: Pack
         run: git archive --format=tar.gz -o site.tgz HEAD

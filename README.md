@@ -21,4 +21,6 @@ Every push to `main` runs the tests and starts the new version on the VPS (`.git
 - Repository secrets: `VPS_HOST`, `VPS_USERNAME`, `VPS_PORT`, `VPS_SSH_KEY`, `PROJECT_PATH`
 - Repository variables (optional): `APP_PORT` (8002), `APP_HOST` (core.gogocamping.in), `WEBSITE_URL` (https://staging.gogocamping.in)
 
-The database, photos and secret key are in `PROJECT_PATH/shared/` on the VPS. They are never on GitHub and a deploy never replaces them; the database is copied to `shared/backups/` before each deploy.
+On the VPS the site uses MySQL 8.4+ or MariaDB 10.11+ (on your computer SQLite, when `.env` has no `DB_NAME`).
+`PROJECT_PATH/shared/` holds `.env` with the MySQL login, the photos and the secret key. They are never on GitHub and a deploy never replaces them.
+Before each deploy the data is copied to `shared/backups/`. When `shared/data.json` exists, it is loaded once into a new, empty database.

@@ -13,16 +13,15 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+from dotenv import load_dotenv
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 # Settings of this computer or server, from the file .env (see .env.example); it is never put on GitHub
-if (BASE_DIR / '.env').exists():
-    for line in (BASE_DIR / '.env').read_text(encoding='utf-8').splitlines():
-        name, found, value = line.partition('=')
-        if found and not name.lstrip().startswith('#'):
-            os.environ.setdefault(name.strip(), value.strip())
+load_dotenv(BASE_DIR / '.env')
 
 
 def env_list(name):
@@ -31,20 +30,23 @@ def env_list(name):
 
 SECRET_KEY = os.environ['SECRET_KEY']
 
-# Only on the own computer: DEBUG=1 in .env
-DEBUG = os.environ.get('DEBUG') == '1'
+# Only on the own computer: DEBUG=True in .env
+DEBUG = os.environ.get('DEBUG', 'False').lower() in ('true', '1')
 
 ALLOWED_HOSTS = env_list('ALLOWED_HOSTS')
 
-# Database, uploaded photos and ID photos; on the server outside the code, so that a new version keeps them
+# Uploaded photos and ID photos; on the server outside the code, so that a new version keeps them
 DATA_DIR = Path(os.environ.get('DATA_DIR') or BASE_DIR)
 
 if not DEBUG:
     # nginx answers https and passes the request on
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
-    CSRF_TRUSTED_ORIGINS = [f'https://{host}' for host in ALLOWED_HOSTS]
+    CSRF_TRUSTED_ORIGINS = env_list('CSRF_TRUSTED_ORIGINS') or [f'https://{host}' for host in ALLOWED_HOSTS]
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
+
+# Websites whose pages may read the API from the browser
+CORS_ALLOWED_ORIGINS = env_list('CORS_ALLOWED_ORIGINS')
 
 
 # Application definition
@@ -56,6 +58,7 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'corsheaders',
 
     'team',
     'leads',
@@ -68,6 +71,7 @@ MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
@@ -98,14 +102,30 @@ WSGI_APPLICATION = 'core.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': DATA_DIR / 'db.sqlite3',
-        # Two bookings at the same moment wait for each other
-        'OPTIONS': {'timeout': 20, 'transaction_mode': 'IMMEDIATE'},
+if os.environ.get('DB_NAME'):
+    DATABASES = {
+        'default': {
+            'ENGINE': os.environ.get('DB_ENGINE', 'django.db.backends.mysql'),
+            'NAME': os.environ['DB_NAME'],
+            'USER': os.environ['DB_USER'],
+            'PASSWORD': os.environ['DB_PASSWORD'],
+            'HOST': os.environ.get('DB_HOST', '127.0.0.1'),
+            'PORT': os.environ.get('DB_PORT', '3306'),
+            'OPTIONS': {'charset': 'utf8mb4'},
+        }
     }
-}
+elif DEBUG:
+    # On the own computer, without MySQL
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': DATA_DIR / 'db.sqlite3',
+            # Two bookings at the same moment wait for each other
+            'OPTIONS': {'timeout': 20, 'transaction_mode': 'IMMEDIATE'},
+        }
+    }
+else:
+    raise ImproperlyConfigured('DB_NAME, DB_USER and DB_PASSWORD are missing in .env')
 
 
 # The team's access is set in the admin: Team & access (team/access.py)
